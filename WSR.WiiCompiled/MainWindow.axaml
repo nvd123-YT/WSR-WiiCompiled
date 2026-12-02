@@ -1,0 +1,59 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="WSR.WiiCompiled.MainWindow"
+        Title="WSR WiiCompiled"
+        Width="760"
+        Height="500"
+        MinWidth="560"
+        MinHeight="400"
+        WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="36">
+    <StackPanel Spacing="6">
+      <TextBlock FontSize="28" FontWeight="SemiBold" Text="Wii Sports Resort" />
+      <TextBlock Opacity="0.7" Text="Static recompilation frontend" />
+    </StackPanel>
+
+    <Border Grid.Row="1"
+            Margin="0,28,0,20"
+            Padding="28"
+            CornerRadius="12"
+            BorderThickness="2"
+            BorderBrush="#536579"
+            Background="#202833"
+            DragDrop.AllowDrop="True"
+            DragDrop.DragOver="OnDragOver"
+            DragDrop.Drop="OnDrop">
+      <StackPanel HorizontalAlignment="Center"
+                  VerticalAlignment="Center"
+                  Spacing="14">
+        <TextBlock HorizontalAlignment="Center" FontSize="20" FontWeight="SemiBold"
+                   Text="Drop a .wbfs or .iso file here" />
+        <TextBlock HorizontalAlignment="Center" Opacity="0.72"
+                   Text="The image is checked in place and is not modified." />
+        <Button HorizontalAlignment="Center"
+                Padding="22,10"
+                Click="OnBrowseClick"
+                Content="Choose disc image" />
+        <StackPanel HorizontalAlignment="Center" Spacing="6">
+          <TextBlock HorizontalAlignment="Center" Text="Preferred game graphics API" />
+          <ComboBox x:Name="RendererSelection" Width="220" />
+          <TextBlock HorizontalAlignment="Center"
+                     Opacity="0.72"
+                     Text="Vulkan is recommended." />
+        </StackPanel>
+        <TextBlock x:Name="StatusText"
+                   MaxWidth="580"
+                   HorizontalAlignment="Center"
+                   TextAlignment="Center"
+                   TextWrapping="Wrap"
+                   Opacity="0.82"
+                   Text="No image selected." />
+      </StackPanel>
+    </Border>
+
+    <TextBlock Grid.Row="2"
+               Opacity="0.6"
+               TextWrapping="Wrap"
+               Text="ISO/WBFS extraction is available through the recompiler CLI. Full PowerPC coverage and Wii runtime/device support are still in progress." />
+  </Grid>
+</Window>

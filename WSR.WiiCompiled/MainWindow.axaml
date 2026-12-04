@@ -57,13 +57,32 @@
                    TextWrapping="Wrap"
                    Opacity="0.82"
                    Text="Choose or drop a valid disc image to enable Play." />
+        <StackPanel x:Name="BuildProgressPanel"
+                    Width="580"
+                    IsVisible="False"
+                    Spacing="5">
+          <TextBlock x:Name="BuildProgressText"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     TextWrapping="Wrap"
+                     Opacity="0.82" />
+          <ProgressBar x:Name="BuildProgressBar"
+                       Height="8"
+                       IsIndeterminate="True"
+                       Maximum="100" />
+          <TextBlock x:Name="BuildPercentText"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     Opacity="0.72"
+                     Text="Native build progress: waiting for CMake" />
+        </StackPanel>
         <TextBlock x:Name="MemoryUsageText"
                    MaxWidth="580"
                    HorizontalAlignment="Center"
                    TextAlignment="Center"
                    TextWrapping="Wrap"
                    Opacity="0.72"
-                   Text="Build memory: initializing shared 8 GB cap..." />
+                   Text="WSR process RAM: measuring..." />
       </StackPanel>
     </Border>
 

@@ -12,13 +12,15 @@ namespace WSR.WiiCompiled;
 
 public partial class MainWindow : Window
 {
+    private const string NativeBuildSemaphoreName = @"Local\WSR.WiiCompiled.NativeBuild";
+
     private GraphicsApi _graphicsApi = GraphicsApi.Vulkan;
     private bool _changingRendererSelection;
     private string? _selectedImagePath;
     private string? _keysPath;
     private Bitmap? _currentFrame;
-    private ProcessTreeMemoryLimit? _memoryLimit;
     private readonly DispatcherTimer _memoryStatusTimer;
+    private ulong _peakWorkingSetBytes;
 
     public MainWindow()
     {
@@ -29,15 +31,7 @@ public partial class MainWindow : Window
             Interval = TimeSpan.FromSeconds(1)
         };
         _memoryStatusTimer.Tick += (_, _) => UpdateMemoryUsage();
-        try
-        {
-            _memoryLimit = ProcessTreeMemoryLimit.AttachToCurrentProcess();
-            UpdateMemoryUsage();
-        }
-        catch (Exception ex) when (ex is PlatformNotSupportedException or Win32Exception)
-        {
-            MemoryUsageText.Text = $"8 GB build memory cap unavailable: {ex.Message}";
-        }
+        UpdateMemoryUsage();
         _memoryStatusTimer.Start();
 
         RendererSelection.ItemsSource = Enum.GetNames<GraphicsApi>();
@@ -56,7 +50,6 @@ public partial class MainWindow : Window
         {
             _memoryStatusTimer.Stop();
             _currentFrame?.Dispose();
-            _memoryLimit?.Dispose();
         };
     }
 
@@ -129,32 +122,92 @@ public partial class MainWindow : Window
 
     private async void OnPlayClick(object? sender, RoutedEventArgs e)
     {
-        if (_memoryLimit is null)
-        {
-            StatusText.Text = "Native preview is disabled because its 8 GB memory limit could not be enforced.";
-            return;
-        }
-
         if (_selectedImagePath is null)
         {
             StatusText.Text = "Choose a valid Wii disc image before playing.";
             return;
         }
 
+        using var buildSemaphore = new Semaphore(1, 1, NativeBuildSemaphoreName);
+        if (!buildSemaphore.WaitOne(0))
+        {
+            StatusText.Text = "Another WSR native build is already running. Close the other launcher or wait for it to finish.";
+            return;
+        }
+
         PlayButton.IsEnabled = false;
+        BuildProgressPanel.IsVisible = true;
+        BuildProgressText.Text = "Preparing image and generated source...";
+        BuildProgressBar.IsIndeterminate = true;
+        BuildProgressBar.Value = 0;
+        BuildPercentText.Text = "Native build progress: waiting for CMake";
         var elapsed = Stopwatch.StartNew();
+        var buildInProgress = 1;
+        string? terminalStatus = null;
+        string? cleanupWarning = null;
         void ReportProgress(string message)
         {
+            if (message.StartsWith("Temporary build cleanup still blocked", StringComparison.Ordinal))
+            {
+                cleanupWarning = message;
+            }
+
             var elapsedText = elapsed.Elapsed.ToString(@"mm\:ss");
             var visibleMessage = message.Length > 180 ? message[..177] + "..." : message;
+            var sourceFile = TryGetCppFileName(message);
+            var buildPercentage = TryGetBuildPercentage(message);
             Dispatcher.UIThread.Post(
-                () => StatusText.Text = $"Building native preview ({elapsedText})\n{visibleMessage}");
+                () =>
+                {
+                    if (Volatile.Read(ref buildInProgress) != 0)
+                    {
+                        if (buildPercentage is int percentage)
+                        {
+                            BuildProgressBar.IsIndeterminate = false;
+                            BuildProgressBar.Value = percentage;
+                            BuildPercentText.Text = $"Native build progress: {percentage}%";
+                        }
+
+                        if (sourceFile is not null)
+                        {
+                            BuildProgressText.Text =
+                                $"Compiling {sourceFile}";
+                        }
+                        else if (message.StartsWith("Configuring native CMake", StringComparison.Ordinal))
+                        {
+                            BuildProgressText.Text = "Configuring native build...";
+                        }
+                        else if (message.StartsWith("Building native executable", StringComparison.Ordinal))
+                        {
+                            BuildProgressText.Text = "Starting native C++ build...";
+                            BuildProgressBar.IsIndeterminate = true;
+                            BuildProgressBar.Value = 0;
+                            BuildPercentText.Text = "Native build progress: waiting for CMake";
+                        }
+                        else if (message.StartsWith("Built native executable", StringComparison.Ordinal))
+                        {
+                            BuildProgressBar.IsIndeterminate = false;
+                            BuildProgressBar.Value = 100;
+                            BuildPercentText.Text = "Native build progress: 100%";
+                        }
+                        else if (message.StartsWith("Starting native execution", StringComparison.Ordinal) ||
+                                 message.StartsWith("Running native preview:", StringComparison.Ordinal))
+                        {
+                            BuildProgressText.Text = "Running native preview...";
+                        }
+
+                        StatusText.Text = $"Building native preview ({elapsedText})\n{visibleMessage}";
+                    }
+                });
         }
 
         ReportProgress("Starting image extraction and recompilation...");
         try
         {
-            var frameData = await BuildAndRunAsync(_selectedImagePath, _keysPath, ReportProgress);
+            var frameData = await BuildAndRunAsync(
+                _selectedImagePath,
+                _keysPath,
+                ReportProgress);
             if (frameData is null)
             {
                 StatusText.Text = "No frame was produced. Wii GX/EFB rendering is not implemented yet.";
@@ -179,12 +232,86 @@ public partial class MainWindow : Window
             ArgumentException or
             System.ComponentModel.Win32Exception)
         {
-            StatusText.Text = $"Native launch failed: {ex.Message}";
+            terminalStatus = $"Native launch failed: {ex.Message}";
         }
         finally
         {
-            PlayButton.IsEnabled = _selectedImagePath is not null && _memoryLimit is not null;
+            Volatile.Write(ref buildInProgress, 0);
+            BuildProgressPanel.IsVisible = false;
+            PlayButton.IsEnabled = _selectedImagePath is not null;
+            buildSemaphore.Release();
         }
+
+        if (terminalStatus is not null)
+        {
+            StatusText.Text = cleanupWarning is null
+                ? terminalStatus
+                : $"{terminalStatus}\n{cleanupWarning}";
+        }
+    }
+
+    private static string? TryGetCppFileName(string message)
+    {
+        var extensionIndex = message.IndexOf(".cpp", StringComparison.OrdinalIgnoreCase);
+        if (extensionIndex < 0)
+        {
+            return null;
+        }
+
+        var fileNameStart = message.LastIndexOfAny(['\\', '/', ' ', '\t'], extensionIndex) + 1;
+        return message.Substring(fileNameStart, extensionIndex - fileNameStart + 4);
+    }
+
+    private static int? TryGetBuildPercentage(string message)
+    {
+        var percentIndex = message.IndexOf('%');
+        if (percentIndex >= 0 &&
+            percentIndex + 1 < message.Length &&
+            message[percentIndex + 1] == ']')
+        {
+            var numberStart = percentIndex - 1;
+            while (numberStart >= 0 && char.IsDigit(message[numberStart]))
+            {
+                numberStart--;
+            }
+
+            var numberLength = percentIndex - numberStart - 1;
+            var bracketIndex = numberStart;
+            while (bracketIndex >= 0 && char.IsWhiteSpace(message[bracketIndex]))
+            {
+                bracketIndex--;
+            }
+
+            if (numberLength > 0 &&
+                bracketIndex >= 0 &&
+                message[bracketIndex] == '[' &&
+                int.TryParse(message.Substring(numberStart + 1, numberLength), out var percentage) &&
+                percentage is >= 0 and <= 100)
+            {
+                return percentage;
+            }
+        }
+
+        var bracketStart = message.IndexOf('[');
+        var bracketEnd = bracketStart >= 0
+            ? message.IndexOf(']', bracketStart + 1)
+            : -1;
+        if (bracketEnd <= bracketStart)
+        {
+            return null;
+        }
+
+        var step = message.Substring(bracketStart + 1, bracketEnd - bracketStart - 1).Split('/');
+        if (step.Length != 2 ||
+            !int.TryParse(step[0], out var currentStep) ||
+            !int.TryParse(step[1], out var totalSteps) ||
+            currentStep < 1 ||
+            totalSteps < currentStep)
+        {
+            return null;
+        }
+
+        return (int)Math.Round(currentStep * 100d / totalSteps);
     }
 
     private void OnBackClick(object? sender, RoutedEventArgs e)
@@ -225,24 +352,23 @@ public partial class MainWindow : Window
         var result = DiscImageInspector.Inspect(path);
         StatusText.Text = result.Message;
         _selectedImagePath = result.IsValid ? path : null;
-        PlayButton.IsEnabled = result.IsValid && _memoryLimit is not null;
+        PlayButton.IsEnabled = result.IsValid;
     }
 
     private void UpdateMemoryUsage()
     {
-        if (_memoryLimit is null)
-        {
-            return;
-        }
-
         try
         {
-            var memoryGiB = _memoryLimit.GetPrivateMemoryUsage() / (1024d * 1024 * 1024);
-            MemoryUsageText.Text = $"Build memory (all WSR previews): {memoryGiB:F2} / 8.00 GB cap";
+            var usage = ProcessTreeMemoryUsage.GetCurrentProcessTreeUsage();
+            _peakWorkingSetBytes = Math.Max(_peakWorkingSetBytes, usage.WorkingSetBytes);
+            MemoryUsageText.Text =
+                $"WSR process RAM: {usage.WorkingSetBytes / (1024d * 1024 * 1024):F2} GiB working set " +
+                $"(peak {_peakWorkingSetBytes / (1024d * 1024 * 1024):F2} GiB; " +
+                $"{usage.PrivateBytes / (1024d * 1024 * 1024):F2} GiB private)";
         }
-        catch (Win32Exception ex)
+        catch (Exception ex) when (ex is PlatformNotSupportedException or Win32Exception)
         {
-            MemoryUsageText.Text = $"Build memory status unavailable: {ex.Message}";
+            MemoryUsageText.Text = $"WSR process RAM unavailable: {ex.Message}";
         }
     }
 
@@ -285,7 +411,11 @@ public partial class MainWindow : Window
             }
 
             cliArguments.Add("--native");
-            await RunProcessAsync("dotnet", outputDirectory, cliArguments, reportProgress);
+            await RunProcessAsync(
+                "dotnet",
+                outputDirectory,
+                cliArguments,
+                reportProgress);
 
             var executable = OperatingSystem.IsWindows()
                 ? Path.Combine(outputDirectory, "native-build", "Release", "wsr_recompiled.exe")
@@ -307,15 +437,40 @@ public partial class MainWindow : Window
         }
         finally
         {
+            await DeleteTemporaryBuildDirectoryAsync(outputDirectory, reportProgress);
+        }
+    }
+
+    private static async Task DeleteTemporaryBuildDirectoryAsync(
+        string directory,
+        Action<string> reportProgress)
+    {
+        const int maximumAttempts = 30;
+        Exception? lastError = null;
+        reportProgress("Waiting for native compiler files to unlock before cleanup.");
+        for (var attempt = 0; attempt < maximumAttempts; attempt++)
+        {
             try
             {
-                Directory.Delete(outputDirectory, recursive: true);
+                Directory.Delete(directory, recursive: true);
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                reportProgress($"Temporary build cleanup failed: {ex.Message}");
+                lastError = ex;
+                if (attempt + 1 < maximumAttempts)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500));
+                }
             }
         }
+
+        reportProgress(
+            $"Temporary build cleanup still blocked after {maximumAttempts} attempts. Files remain at {directory}. {lastError?.Message}");
     }
 
     private static async Task RunProcessAsync(
@@ -344,7 +499,9 @@ public partial class MainWindow : Window
         var standardError = new StringBuilder();
         var outputTask = ReadProcessOutputAsync(process.StandardOutput, standardOutput, reportProgress);
         var errorTask = ReadProcessOutputAsync(process.StandardError, standardError, reportProgress);
-        await Task.WhenAll(process.WaitForExitAsync(), outputTask, errorTask);
+        await process.WaitForExitAsync();
+        await Task.WhenAll(outputTask, errorTask);
+
         if (process.ExitCode != 0)
         {
             var error = standardError.ToString();

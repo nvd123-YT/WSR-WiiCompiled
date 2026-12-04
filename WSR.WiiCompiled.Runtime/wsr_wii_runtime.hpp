@@ -40,6 +40,7 @@ public:
   void Write16(std::uint32_t address, std::uint16_t value);
   void Write32(std::uint32_t address, std::uint32_t value);
   void Write64(std::uint32_t address, std::uint64_t value);
+  void ReadBytes(std::uint32_t address, std::uint8_t* data, std::size_t size);
   void WriteBytes(std::uint32_t address, const std::uint8_t* data, std::size_t size);
   void MapDevice(std::uint32_t base, std::uint32_t size, MmioDevice& device);
 
@@ -61,6 +62,27 @@ private:
   std::vector<DeviceMapping> devices_;
 };
 
+struct VideoFrame
+{
+  std::uint32_t width{};
+  std::uint32_t height{};
+  std::vector<std::uint8_t> rgba;
+};
+
+class VideoInterface final : public MmioDevice
+{
+public:
+  explicit VideoInterface(AddressSpace& memory);
+
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  VideoFrame CaptureFrame() const;
+
+private:
+  AddressSpace& memory_;
+  std::vector<std::uint16_t> registers_;
+};
+
 class WiiRuntime
 {
 public:
@@ -68,10 +90,12 @@ public:
 
   AddressSpace& Memory() { return memory_; }
   ProcessorInterface& Processor() { return processor_; }
+  VideoInterface& Video() { return video_; }
   bool InterruptPending() const { return processor_.InterruptPending(); }
 
 private:
   AddressSpace memory_;
   ProcessorInterface processor_;
+  VideoInterface video_;
 };
 }

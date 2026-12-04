@@ -43,6 +43,35 @@ public sealed class WiiDiscExtractorTests
         }
     }
 
+    [Fact]
+    public void ExtractsMainDolUsingRawSixteenByteCommonKeyFile()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"wsr-extract-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var isoPath = Path.Combine(directory, "synthetic.iso");
+        var keyPath = Path.Combine(directory, "common-key");
+        try
+        {
+            var commonKey = Enumerable.Range(0, 16).Select(value => (byte)value).ToArray();
+            CreateEncryptedIso(isoPath, commonKey);
+            File.WriteAllBytes(keyPath, commonKey);
+
+            using var disc = new IsoDiscImageReader(isoPath);
+            using var keySet = WiiKeySet.Load(keyPath);
+            var executable = WiiDiscExtractor.ExtractMainDol(disc, keySet);
+
+            Assert.Equal(0x80003100u, executable.EntryPoint);
+            Assert.Single(executable.Sections);
+            Assert.Equal(
+                0x38600001u,
+                BinaryPrimitives.ReadUInt32BigEndian(executable.Sections[0].Contents.Span));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static void CreateEncryptedIso(string path, byte[] commonKey)
     {
         const int partitionOffset = 0x50000;

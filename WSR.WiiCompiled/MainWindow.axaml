@@ -13,7 +13,8 @@
       <TextBlock Opacity="0.7" Text="Static recompilation frontend" />
     </StackPanel>
 
-    <Border Grid.Row="1"
+    <Border x:Name="ImagePanel"
+            Grid.Row="1"
             Margin="0,28,0,20"
             Padding="28"
             CornerRadius="12"
@@ -34,12 +35,20 @@
                 Padding="22,10"
                 Click="OnBrowseClick"
                 Content="Choose disc image" />
+        <Button Click="OnChooseKeysClick" Content="Choose local keys (optional)" />
+        <Button x:Name="PlayButton"
+                MinWidth="180"
+                Padding="28,12"
+                FontSize="18"
+                IsEnabled="False"
+                Click="OnPlayClick"
+                Content="Play" />
         <StackPanel HorizontalAlignment="Center" Spacing="6">
-          <TextBlock HorizontalAlignment="Center" Text="Preferred game graphics API" />
+          <TextBlock HorizontalAlignment="Center" Text="Preferred graphics API (not used yet)" />
           <ComboBox x:Name="RendererSelection" Width="220" />
           <TextBlock HorizontalAlignment="Center"
                      Opacity="0.72"
-                     Text="Vulkan is recommended." />
+                     Text="The current native path displays Wii VI framebuffer output." />
         </StackPanel>
         <TextBlock x:Name="StatusText"
                    MaxWidth="580"
@@ -47,13 +56,45 @@
                    TextAlignment="Center"
                    TextWrapping="Wrap"
                    Opacity="0.82"
-                   Text="No image selected." />
+                   Text="Choose or drop a valid disc image to enable Play." />
+        <TextBlock x:Name="MemoryUsageText"
+                   MaxWidth="580"
+                   HorizontalAlignment="Center"
+                   TextAlignment="Center"
+                   TextWrapping="Wrap"
+                   Opacity="0.72"
+                   Text="Build memory: initializing shared 8 GB cap..." />
       </StackPanel>
     </Border>
+
+    <Image x:Name="GameFrame"
+           Grid.Row="1"
+           IsVisible="False"
+           Stretch="Uniform" />
+    <Border x:Name="PreviewStatusPanel"
+            Grid.Row="1"
+            Margin="12"
+            Padding="8"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            IsVisible="False"
+            Background="#CC202833">
+      <TextBlock x:Name="PreviewStatusText"
+                 Foreground="White"
+                 Text="Frame captured. Interactive gameplay requires the unfinished GX renderer and input devices." />
+    </Border>
+    <Button x:Name="BackButton"
+            Grid.Row="1"
+            Margin="12"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            IsVisible="False"
+            Click="OnBackClick"
+            Content="Back" />
 
     <TextBlock Grid.Row="2"
                Opacity="0.6"
                TextWrapping="Wrap"
-               Text="ISO/WBFS extraction is available through the recompiler CLI. Full PowerPC coverage and Wii runtime/device support are still in progress." />
+               Text="Native launch and VI framebuffer output are available. GX/EFB rendering, broader Wii OS/device support, and full PPC/Gekko coverage remain incomplete." />
   </Grid>
 </Window>

@@ -15,19 +15,25 @@ public sealed class WiiKeySet : IDisposable
 
     public static WiiKeySet Load(string path)
     {
-        JsonDocument document;
+        var contents = File.ReadAllBytes(path);
+        if (contents.Length == 16)
+        {
+            return new WiiKeySet(new Dictionary<byte, byte[]> { [0] = contents });
+        }
+
         try
         {
-            document = JsonDocument.Parse(File.ReadAllBytes(path));
+            using var document = JsonDocument.Parse(contents);
+            return ParseCommonKeys(document.RootElement);
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException("Key file is not valid JSON.", ex);
+            throw new InvalidDataException(
+                "Key file must be a 16-byte raw common key or valid JSON.", ex);
         }
-
-        using (document)
+        finally
         {
-            return ParseCommonKeys(document.RootElement);
+            CryptographicOperations.ZeroMemory(contents);
         }
     }
 

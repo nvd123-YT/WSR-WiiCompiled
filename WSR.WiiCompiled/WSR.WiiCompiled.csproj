@@ -16,5 +16,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\WSR.WiiCompiled.Recompiler\WSR.WiiCompiled.Recompiler.csproj" />
+    <ProjectReference Include="..\WSR.WiiCompiled.Recompiler.Cli\WSR.WiiCompiled.Recompiler.Cli.csproj" />
   </ItemGroup>
 </Project>

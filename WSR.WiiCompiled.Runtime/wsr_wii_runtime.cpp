@@ -11,6 +11,13 @@ namespace
 constexpr std::uint32_t kMem1Size = 24 * 1024 * 1024;
 constexpr std::uint32_t kMem2Size = 64 * 1024 * 1024;
 constexpr std::uint32_t kPiRegisterBase = 0xCC003000;
+constexpr std::uint32_t kViRegisterBase = 0xCC002000;
+constexpr std::uint32_t kViRegisterSize = 0x100;
+constexpr std::uint32_t kViDisplayControlOffset = 0x02;
+constexpr std::uint32_t kViFramebufferInfoOffset = 0x1C;
+constexpr std::uint32_t kViDisplayEnabled = 0x0001;
+constexpr std::uint32_t kVideoWidth = 640;
+constexpr std::uint32_t kVideoHeight = 480;
 
 std::uint16_t ReadBigEndian16(const std::uint8_t* data)
 {
@@ -23,6 +30,11 @@ std::uint32_t ReadBigEndian32(const std::uint8_t* data)
          (static_cast<std::uint32_t>(data[1]) << 16) |
          (static_cast<std::uint32_t>(data[2]) << 8) |
          static_cast<std::uint32_t>(data[3]);
+}
+
+std::uint8_t ClampColor(int value)
+{
+  return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
 }
 }
 
@@ -191,6 +203,26 @@ void AddressSpace::Write64(std::uint32_t address, std::uint64_t value)
   Write32(address + 4, static_cast<std::uint32_t>(value));
 }
 
+void AddressSpace::ReadBytes(std::uint32_t address, std::uint8_t* data, std::size_t size)
+{
+  if (data == nullptr && size != 0)
+    throw std::invalid_argument("Data pointer cannot be null for a non-empty read.");
+
+  if (size == 0)
+    return;
+
+  if (size > std::numeric_limits<std::uint32_t>::max())
+    throw std::out_of_range("Read size exceeds Wii address width.");
+
+  std::vector<std::uint8_t>* memory = nullptr;
+  std::size_t offset = 0;
+  if (!ResolveRam(address, static_cast<std::uint32_t>(size), &memory, &offset))
+    throw std::out_of_range("Bulk reads must target RAM.");
+
+  std::copy(memory->begin() + static_cast<std::ptrdiff_t>(offset),
+            memory->begin() + static_cast<std::ptrdiff_t>(offset + size), data);
+}
+
 void AddressSpace::WriteBytes(std::uint32_t address, const std::uint8_t* data, std::size_t size)
 {
   if (data == nullptr && size != 0)
@@ -225,6 +257,94 @@ void AddressSpace::MapDevice(std::uint32_t base, std::uint32_t size, MmioDevice&
   }
 
   devices_.push_back({base, size, &device});
+}
+
+VideoInterface::VideoInterface(AddressSpace& memory)
+    : memory_(memory), registers_(kViRegisterSize / sizeof(std::uint16_t))
+{
+}
+
+std::uint32_t VideoInterface::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if ((width != 1 && width != 2 && width != 4) || offset % width != 0 ||
+      offset > kViRegisterSize - width)
+    throw std::invalid_argument("VI registers support byte reads and aligned 16- or 32-bit accesses.");
+
+  const auto index = offset / sizeof(std::uint16_t);
+  if (width == 1)
+  {
+    const auto value = registers_[index];
+    return (offset & 1u) == 0 ? value >> 8 : value & 0xFFu;
+  }
+
+  if (width == 2)
+    return registers_[index];
+
+  return (static_cast<std::uint32_t>(registers_[index]) << 16) |
+         registers_[index + 1];
+}
+
+void VideoInterface::Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value)
+{
+  if ((width != 2 && width != 4) || offset % width != 0 ||
+      offset > kViRegisterSize - width)
+    throw std::invalid_argument("VI registers require aligned 16- or 32-bit accesses.");
+
+  const auto index = offset / sizeof(std::uint16_t);
+  if (width == 2)
+  {
+    registers_[index] = static_cast<std::uint16_t>(value);
+    return;
+  }
+
+  registers_[index] = static_cast<std::uint16_t>(value >> 16);
+  registers_[index + 1] = static_cast<std::uint16_t>(value);
+}
+
+VideoFrame VideoInterface::CaptureFrame() const
+{
+  VideoFrame frame{kVideoWidth, kVideoHeight, {}};
+  if ((registers_[kViDisplayControlOffset / sizeof(std::uint16_t)] &
+       kViDisplayEnabled) == 0)
+    return frame;
+
+  constexpr std::size_t bytesPerPixel = 2;
+  constexpr std::size_t sourceSize =
+      static_cast<std::size_t>(kVideoWidth) * kVideoHeight * bytesPerPixel;
+  const auto framebufferInfo =
+      (static_cast<std::uint32_t>(
+           registers_[kViFramebufferInfoOffset / sizeof(std::uint16_t)])
+       << 16) |
+      registers_[kViFramebufferInfoOffset / sizeof(std::uint16_t) + 1];
+  const auto framebufferAddress = (framebufferInfo & 0x10000000u) != 0
+                                      ? (framebufferInfo & 0x00FFFFFFu) << 5
+                                      : framebufferInfo & 0x00FFFFFFu;
+  std::vector<std::uint8_t> yuyv(sourceSize);
+  memory_.ReadBytes(framebufferAddress, yuyv.data(), yuyv.size());
+
+  frame.rgba.resize(static_cast<std::size_t>(kVideoWidth) * kVideoHeight * 4);
+  for (std::size_t source = 0, destination = 0;
+       source < yuyv.size(); source += 4, destination += 8)
+  {
+    const int y0 = yuyv[source];
+    const int u = static_cast<int>(yuyv[source + 1]) - 128;
+    const int y1 = yuyv[source + 2];
+    const int v = static_cast<int>(yuyv[source + 3]) - 128;
+
+    const auto writePixel = [&](std::size_t output, int y)
+    {
+      const int luma = std::max(0, y - 16);
+      frame.rgba[output] = ClampColor((298 * luma + 409 * v + 128) >> 8);
+      frame.rgba[output + 1] = ClampColor((298 * luma - 100 * u - 208 * v + 128) >> 8);
+      frame.rgba[output + 2] = ClampColor((298 * luma + 516 * u + 128) >> 8);
+      frame.rgba[output + 3] = 0xFF;
+    };
+
+    writePixel(destination, y0);
+    writePixel(destination + 4, y1);
+  }
+
+  return frame;
 }
 
 bool AddressSpace::ResolveRam(std::uint32_t address, std::uint32_t width,
@@ -280,8 +400,9 @@ void AddressSpace::RequireAligned(std::uint32_t address, std::uint32_t width)
     throw std::invalid_argument("Unaligned Wii memory access.");
 }
 
-WiiRuntime::WiiRuntime()
+WiiRuntime::WiiRuntime() : video_(memory_)
 {
   memory_.MapDevice(kPiRegisterBase, 8, processor_);
+  memory_.MapDevice(kViRegisterBase, kViRegisterSize, video_);
 }
 }

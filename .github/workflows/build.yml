@@ -1,0 +1,37 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows build and tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Test managed recompiler
+        run: dotnet test .\WSR.WiiCompiled.Tests\WSR.WiiCompiled.Tests.csproj --configuration Release
+
+      - name: Build launcher and CLI
+        run: dotnet build .\WSR.WiiCompiled\WSR.WiiCompiled.csproj --configuration Release
+
+      - name: Configure C++ runtime tests
+        run: cmake -S .\WSR.WiiCompiled.Runtime -B "$env:GITHUB_WORKSPACE\build\wsr-runtime-build" -A x64
+
+      - name: Build C++ runtime tests
+        run: cmake --build "$env:GITHUB_WORKSPACE\build\wsr-runtime-build" --config Release
+
+      - name: Run C++ runtime tests
+        run: ctest --test-dir "$env:GITHUB_WORKSPACE\build\wsr-runtime-build" -C Release --output-on-failure

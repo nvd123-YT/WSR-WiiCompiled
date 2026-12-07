@@ -93,6 +93,13 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "The recompiler CLI failed."
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $tempDir "recompiled.hpp")) -or
+        -not (Test-Path -LiteralPath (Join-Path $tempDir "recompiled_dispatch.cpp")) -or
+        -not (Test-Path -LiteralPath (Join-Path $tempDir "recompiled_loader.cpp")) -or
+        -not (Get-ChildItem -LiteralPath $tempDir -Filter "recompiled_text_*.cpp")) {
+        throw "The recompiler did not emit the split native compilation units."
+    }
+
     $nativeExecutable = Join-Path $tempDir "native-build\Release\wsr_recompiled.exe"
     $framePath = Join-Path $tempDir "frame.bmp"
     $nativeOutput = & $nativeExecutable ($instructions.Length - 1) $framePath

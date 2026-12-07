@@ -1,6 +1,7 @@
 using System.Text;
 using System.Security.Cryptography;
 using System.Diagnostics;
+using System.Globalization;
 using WSR.WiiCompiled.Recompiler;
 
 var hasKeys = args.Length == 4 && args[2] == "--keys" ||
@@ -57,7 +58,10 @@ try
 
     if (buildNative)
     {
-        BuildNativeProject(outputDirectory, Path.GetFileName(outputPath));
+        var sections = SplitNativeCompilationUnits(outputPath, outputDirectory);
+        Console.WriteLine(
+            $"Split generated PPC code into {sections.Sum(section => section.ChunkFunctions.Count)} C++ translation units.");
+        BuildNativeProject(outputDirectory);
         Console.WriteLine($"Built native executable in {Path.Combine(outputDirectory, "native-build")}");
     }
 
@@ -77,13 +81,14 @@ catch (Exception ex) when (
     return 1;
 }
 
-static void BuildNativeProject(string directory, string generatedSourceName)
+static void BuildNativeProject(string directory)
 {
     var runner = $$"""
-        #include "{{generatedSourceName}}"
+        #include "recompiled.hpp"
 
         #include <cstdint>
         #include <fstream>
+        #include <iomanip>
         #include <iostream>
         #include <limits>
         #include <stdexcept>
@@ -175,7 +180,11 @@ static void BuildNativeProject(string directory, string generatedSourceName)
             const auto frame = state.runtime.Video().CaptureFrame();
             if (frame.rgba.empty())
             {
-              std::cout << "Executed " << executed << " instructions; VI output is not enabled yet.\n";
+              std::cout << "Executed " << executed << " instructions; "
+                        << (state.halted ? "PowerPC halted" : "instruction budget reached")
+                        << " at PowerPC PC 0x" << std::hex << std::uppercase << std::setw(8)
+                        << std::setfill('0') << state.pc
+                        << "; VI output is not enabled yet.\n";
               return 0;
             }
 
@@ -193,7 +202,13 @@ static void BuildNativeProject(string directory, string generatedSourceName)
     var cmake = """
         cmake_minimum_required(VERSION 3.20)
         project(WSRRecompiledGame LANGUAGES CXX)
-        add_executable(wsr_recompiled runner.cpp wsr_wii_runtime.cpp)
+        file(GLOB RECOMPILED_TEXT_SOURCES CONFIGURE_DEPENDS "recompiled_text_*.cpp")
+        add_executable(wsr_recompiled
+            runner.cpp
+            recompiled_dispatch.cpp
+            recompiled_loader.cpp
+            wsr_wii_runtime.cpp
+            ${RECOMPILED_TEXT_SOURCES})
         target_compile_features(wsr_recompiled PRIVATE cxx_std_17)
         """;
 
@@ -205,7 +220,240 @@ static void BuildNativeProject(string directory, string generatedSourceName)
     RunCommand("cmake", directory, "-S", directory, "-B", buildDirectory);
     Console.WriteLine("Building native executable...");
     Console.Out.Flush();
-    RunCommand("cmake", directory, "--build", buildDirectory, "--config", "Release");
+    RunCommand("cmake", directory, "--build", buildDirectory, "--config", "Release", "--parallel", "1");
+}
+
+static List<CompiledSection> SplitNativeCompilationUnits(string sourcePath, string directory)
+{
+    const int instructionsPerTranslationUnit = 32768;
+    using var source = new StreamReader(sourcePath);
+    string? currentLine;
+    using (var header = CreateWriter(Path.Combine(directory, "recompiled.hpp")))
+    {
+        while ((currentLine = source.ReadLine()) is not null &&
+               !currentLine.StartsWith("// WSR_SECTION_BEGIN ", StringComparison.Ordinal))
+        {
+            header.WriteLine(InlineSharedFunction(currentLine));
+        }
+
+        if (currentLine is null)
+        {
+            throw new InvalidDataException("Generated source is missing its PPC section markers.");
+        }
+
+        header.WriteLine("void load_image(State& state);");
+        header.WriteLine("std::uint64_t run(State& state, std::uint64_t budget);");
+        header.WriteLine("} // namespace wsr_recomp");
+    }
+
+    var sections = new List<CompiledSection>();
+    while (currentLine is not null)
+    {
+        if (currentLine.StartsWith("// WSR_SECTION_BEGIN ", StringComparison.Ordinal))
+        {
+            var marker = currentLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (marker.Length != 5 ||
+                !uint.TryParse(marker[3], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var address) ||
+                !uint.TryParse(marker[4], NumberStyles.None, CultureInfo.InvariantCulture, out var expectedInstructions))
+            {
+                throw new InvalidDataException($"Invalid generated section marker: {currentLine}");
+            }
+
+            var sectionName = marker[2];
+            var chunkFunctions = new List<string>();
+            StreamWriter? chunk = null;
+            var instructionsInChunk = 0;
+            var sectionInstructions = 0;
+            var sectionFooterStarted = false;
+
+            try
+            {
+                while ((currentLine = source.ReadLine()) is not null &&
+                       !currentLine.StartsWith("// WSR_SECTION_END ", StringComparison.Ordinal))
+                {
+                    if (currentLine.StartsWith("    case 0x", StringComparison.Ordinal))
+                    {
+                        if (chunk is null || instructionsInChunk == instructionsPerTranslationUnit)
+                        {
+                            if (chunk is not null)
+                            {
+                                CloseTranslationUnit(chunk);
+                                chunk = null;
+                            }
+
+                            var functionName = $"{sectionName}_part_{chunkFunctions.Count}";
+                            chunkFunctions.Add(functionName);
+                            chunk = OpenTranslationUnit(
+                                Path.Combine(directory, $"recompiled_{functionName}.cpp"),
+                                functionName);
+                            instructionsInChunk = 0;
+                        }
+
+                        chunk.WriteLine(currentLine);
+                        instructionsInChunk++;
+                        sectionInstructions++;
+                    }
+                    else if (currentLine.StartsWith("    default:", StringComparison.Ordinal))
+                    {
+                        sectionFooterStarted = true;
+                    }
+                    else if (chunk is not null && !sectionFooterStarted && currentLine != "}")
+                    {
+                        chunk.WriteLine(currentLine);
+                    }
+                }
+            }
+            finally
+            {
+                if (chunk is not null)
+                {
+                    CloseTranslationUnit(chunk);
+                }
+            }
+
+            if (currentLine is null || sectionInstructions != expectedInstructions)
+            {
+                throw new InvalidDataException(
+                    $"Generated section {sectionName} contains {sectionInstructions} instructions; expected {expectedInstructions}.");
+            }
+
+            sections.Add(new CompiledSection(
+                sectionName,
+                address,
+                expectedInstructions,
+                chunkFunctions));
+            currentLine = source.ReadLine();
+            continue;
+        }
+
+        if (currentLine == "// WSR_IMAGE_BEGIN")
+        {
+            using var loader = CreateWriter(Path.Combine(directory, "recompiled_loader.cpp"));
+            loader.WriteLine("#include \"recompiled.hpp\"");
+            loader.WriteLine("namespace wsr_recomp {");
+            while ((currentLine = source.ReadLine()) is not null &&
+                   currentLine != "// WSR_IMAGE_END")
+            {
+                loader.WriteLine(currentLine);
+            }
+
+            if (currentLine is null)
+            {
+                throw new InvalidDataException("Generated source is missing its image-loader end marker.");
+            }
+
+            loader.WriteLine("} // namespace wsr_recomp");
+            break;
+        }
+
+        currentLine = source.ReadLine();
+    }
+
+    if (sections.Count == 0)
+    {
+        throw new InvalidDataException("Generated source contains no executable PPC sections.");
+    }
+
+    WriteDispatcher(directory, sections, instructionsPerTranslationUnit);
+    return sections;
+}
+
+static StreamWriter OpenTranslationUnit(string path, string functionName)
+{
+    var output = CreateWriter(path);
+    output.WriteLine("#include \"recompiled.hpp\"");
+    output.WriteLine("namespace wsr_recomp {");
+    output.WriteLine($"void {functionName}(State& state) {{");
+    output.WriteLine("    switch (state.pc) {");
+    return output;
+}
+
+static void CloseTranslationUnit(StreamWriter output)
+{
+    output.WriteLine("        default: return;");
+    output.WriteLine("    }");
+    output.WriteLine("}");
+    output.WriteLine("} // namespace wsr_recomp");
+    output.Dispose();
+}
+
+static StreamWriter CreateWriter(string path) =>
+    new(path, false, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+static string InlineSharedFunction(string line)
+{
+    if (line.Length == 0 ||
+        char.IsWhiteSpace(line[0]) ||
+        line.StartsWith("template ", StringComparison.Ordinal) ||
+        !line.Contains('(') ||
+        !line.EndsWith(" {", StringComparison.Ordinal))
+    {
+        return line;
+    }
+
+    return "inline " + line;
+}
+
+static void WriteDispatcher(
+    string directory,
+    IReadOnlyList<CompiledSection> sections,
+    int instructionsPerTranslationUnit)
+{
+    using var output = CreateWriter(Path.Combine(directory, "recompiled_dispatch.cpp"));
+    output.WriteLine("#include \"recompiled.hpp\"");
+    output.WriteLine("#include <iomanip>");
+    output.WriteLine("#include <sstream>");
+    output.WriteLine("#include <stdexcept>");
+    output.WriteLine("namespace wsr_recomp {");
+
+    foreach (var section in sections)
+    {
+        foreach (var functionName in section.ChunkFunctions)
+        {
+            output.WriteLine($"void {functionName}(State& state);");
+        }
+    }
+
+    output.WriteLine("void execute_one(State& state) {");
+    output.WriteLine("    if ((state.pc & 3u) != 0u) throw std::runtime_error(\"Unaligned PowerPC program counter.\");");
+    foreach (var section in sections)
+    {
+        var endAddress = (ulong)section.LoadAddress + (ulong)section.InstructionCount * sizeof(uint);
+        output.WriteLine(
+            $"    if (static_cast<std::uint64_t>(state.pc) >= 0x{section.LoadAddress:X8}ull && static_cast<std::uint64_t>(state.pc) < 0x{endAddress:X}ull) {{");
+        output.WriteLine($"        const auto instruction = (state.pc - 0x{section.LoadAddress:X8}u) / 4u;");
+        output.WriteLine($"        switch (instruction / {instructionsPerTranslationUnit}u) {{");
+        for (var index = 0; index < section.ChunkFunctions.Count; index++)
+        {
+            output.WriteLine(
+                $"        case {index}u: {section.ChunkFunctions[index]}(state); return;");
+        }
+
+        output.WriteLine("        default: break;");
+        output.WriteLine("        }");
+        output.WriteLine("    }");
+    }
+
+    output.WriteLine(
+        "    throw std::runtime_error(\"PowerPC program counter is outside compiled text: \" + std::to_string(state.pc));");
+    output.WriteLine("}");
+    output.WriteLine("std::uint64_t run(State& state, std::uint64_t budget) {");
+    output.WriteLine("    std::uint64_t executed = 0;");
+    output.WriteLine("    while (executed < budget && !state.halted) {");
+    output.WriteLine("        try { execute_one(state); }");
+    output.WriteLine("        catch (const std::exception& exception) {");
+    output.WriteLine("            std::ostringstream context;");
+    output.WriteLine("            context << exception.what() << \" (PowerPC PC 0x\" << std::hex << std::uppercase");
+    output.WriteLine("                    << std::setw(8) << std::setfill('0') << state.pc << \")\";");
+    output.WriteLine("            throw std::runtime_error(context.str());");
+    output.WriteLine("        }");
+    output.WriteLine("        ++state.timebase;");
+    output.WriteLine("        --state.decrementer;");
+    output.WriteLine("        ++executed;");
+    output.WriteLine("    }");
+    output.WriteLine("    return executed;");
+    output.WriteLine("}");
+    output.WriteLine("} // namespace wsr_recomp");
 }
 
 static void RunCommand(string executable, string workingDirectory, params string[] arguments)
@@ -248,3 +496,9 @@ static void RunCommand(string executable, string workingDirectory, params string
             $"'{executable}' failed with exit code {process.ExitCode}.");
     }
 }
+
+sealed record CompiledSection(
+    string Name,
+    uint LoadAddress,
+    uint InstructionCount,
+    IReadOnlyList<string> ChunkFunctions);

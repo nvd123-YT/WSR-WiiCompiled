@@ -27,6 +27,110 @@ private:
   std::uint32_t mask_{};
 };
 
+class HollywoodInterruptController final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  void Raise(std::uint32_t causes);
+  bool InterruptPending() const;
+
+private:
+  std::uint32_t causes_{};
+  std::uint32_t mask_{};
+};
+
+class MemoryInterface final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  void Raise(std::uint16_t causes);
+  bool InterruptPending() const;
+
+private:
+  std::uint16_t registers_[22]{};
+};
+
+class DspControl final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  void Raise(std::uint16_t causes);
+  bool InterruptPending() const;
+
+private:
+  std::uint16_t control_{};
+};
+
+class AudioInterface final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  void RaiseInterrupt();
+  bool InterruptPending() const;
+
+private:
+  std::uint32_t registers_[8]{};
+};
+
+class ExpansionInterface final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  void Raise(std::uint32_t channel, std::uint32_t causes);
+  bool InterruptPending() const;
+
+private:
+  std::uint32_t registers_[15]{};
+};
+
+class DiscInterfaceConfig final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+
+private:
+  std::uint32_t value_{};
+};
+
+class SerialInterface final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+  bool InterruptPending() const;
+
+private:
+  std::uint32_t registers_[16]{};
+};
+
+class SerialCommunicationRam final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+
+private:
+  std::uint8_t bytes_[128]{};
+};
+
+class HollywoodClockControl final : public MmioDevice
+{
+public:
+  std::uint32_t Read(std::uint32_t offset, std::uint32_t width) override;
+  void Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value) override;
+
+private:
+  std::uint32_t control_{};
+  std::uint32_t divider_{};
+  std::uint32_t reset_{};
+};
+
 class AddressSpace
 {
 public:
@@ -90,12 +194,36 @@ public:
 
   AddressSpace& Memory() { return memory_; }
   ProcessorInterface& Processor() { return processor_; }
+  HollywoodInterruptController& HollywoodInterrupts() { return hollywoodInterrupts_; }
+  MemoryInterface& MemoryInterfaceRegisters() { return memoryInterface_; }
+  DspControl& Dsp() { return dsp_; }
+  AudioInterface& Audio() { return audio_; }
+  ExpansionInterface& Expansion() { return expansion_; }
+  DiscInterfaceConfig& DiscConfig() { return discConfig_; }
+  SerialInterface& Serial() { return serial_; }
+  SerialCommunicationRam& SerialRam() { return serialRam_; }
+  HollywoodClockControl& HollywoodClock() { return hollywoodClock_; }
   VideoInterface& Video() { return video_; }
-  bool InterruptPending() const { return processor_.InterruptPending(); }
+  bool InterruptPending() const
+  {
+    return processor_.InterruptPending() || hollywoodInterrupts_.InterruptPending() ||
+           memoryInterface_.InterruptPending() || dsp_.InterruptPending() ||
+           audio_.InterruptPending() || expansion_.InterruptPending() ||
+           serial_.InterruptPending();
+  }
 
 private:
   AddressSpace memory_;
   ProcessorInterface processor_;
+  HollywoodInterruptController hollywoodInterrupts_;
+  MemoryInterface memoryInterface_;
+  DspControl dsp_;
+  AudioInterface audio_;
+  ExpansionInterface expansion_;
+  DiscInterfaceConfig discConfig_;
+  SerialInterface serial_;
+  SerialCommunicationRam serialRam_;
+  HollywoodClockControl hollywoodClock_;
   VideoInterface video_;
 };
 }

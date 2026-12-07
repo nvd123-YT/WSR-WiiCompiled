@@ -16,6 +16,43 @@ constexpr std::uint32_t kMem2Size = 64 * 1024 * 1024;
 constexpr std::uint32_t kPiRegisterBase = 0xCC003000;
 constexpr std::uint32_t kViRegisterBase = 0xCC002000;
 constexpr std::uint32_t kViRegisterSize = 0x100;
+constexpr std::uint32_t kHollywoodInterruptBase = 0xCD000030;
+constexpr std::uint32_t kMiRegisterBase = 0xCC004000;
+constexpr std::uint32_t kMiRegisterSize = 22 * sizeof(std::uint16_t);
+constexpr std::uint32_t kMiInterruptMaskOffset = 0x1C;
+constexpr std::uint32_t kMiInterruptStatusOffset = 0x1E;
+constexpr std::uint32_t kDspControlBase = 0xCC00500A;
+constexpr std::uint16_t kDspInterruptFlags = 0x00A8;
+constexpr std::uint32_t kAiRegisterBase = 0xCD006C00;
+constexpr std::uint32_t kAiRegisterSize = 8 * sizeof(std::uint32_t);
+constexpr std::uint32_t kAiControlOffset = 0x00;
+constexpr std::uint32_t kAiInterruptMask = 1u << 2;
+constexpr std::uint32_t kAiInterrupt = 1u << 3;
+constexpr std::uint32_t kAiControlReset = 1u << 5;
+constexpr std::uint32_t kExiRegisterBase = 0xCD006800;
+constexpr std::uint32_t kExiRegisterSize = 15 * sizeof(std::uint32_t);
+constexpr std::uint32_t kExiChannelStride = 5 * sizeof(std::uint32_t);
+constexpr std::uint32_t kExiControlOffset = 3 * sizeof(std::uint32_t);
+constexpr std::uint32_t kExiTransferStart = 1u << 0;
+constexpr std::uint32_t kExiStatusBits = (1u << 1) | (1u << 3) | (1u << 11);
+constexpr std::uint32_t kDiConfigBase = 0xCD006024;
+constexpr std::uint32_t kSiRegisterBase = 0xCD006400;
+constexpr std::uint32_t kSiRegisterSize = 16 * sizeof(std::uint32_t);
+constexpr std::uint32_t kSiCommunicationRamBase = 0xCD006480;
+constexpr std::uint32_t kSiCommunicationRamSize = 128;
+constexpr std::uint32_t kHollywoodClockBase = 0xCD800180;
+constexpr std::uint32_t kHollywoodClockSize = 0x54;
+constexpr std::uint32_t kHollywoodClockDividerOffset = 0x4C;
+constexpr std::uint32_t kHollywoodClockResetOffset = 0x50;
+constexpr std::uint32_t kSiCommunicationControlOffset = 0x34;
+constexpr std::uint32_t kSiStatusOffset = 0x38;
+constexpr std::uint32_t kSiTransferStart = 1u;
+constexpr std::uint32_t kSiTransferComplete = 1u << 31;
+constexpr std::uint32_t kSiTransferCompleteMask = 1u << 30;
+constexpr std::uint32_t kSiReadStatusInterrupt = 1u << 28;
+constexpr std::uint32_t kSiReadStatusInterruptMask = 1u << 27;
+constexpr std::uint32_t kSiCommunicationStatusFlags =
+    kSiTransferComplete | (1u << 29) | kSiReadStatusInterrupt;
 constexpr std::uint32_t kViDisplayControlOffset = 0x02;
 constexpr std::uint32_t kViFramebufferInfoOffset = 0x1C;
 constexpr std::uint32_t kViDisplayEnabled = 0x0001;
@@ -91,6 +128,342 @@ void ProcessorInterface::Raise(std::uint32_t causes)
 bool ProcessorInterface::InterruptPending() const
 {
   return (causes_ & mask_) != 0;
+}
+
+std::uint32_t HollywoodInterruptController::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (width != 4 || (offset & 3u) != 0)
+    throw std::invalid_argument("Hollywood interrupt registers require aligned 32-bit accesses.");
+
+  switch (offset)
+  {
+  case 0:
+    return causes_;
+  case 4:
+    return mask_;
+  default:
+    throw std::out_of_range("Unknown Hollywood interrupt register.");
+  }
+}
+
+void HollywoodInterruptController::Write(std::uint32_t offset, std::uint32_t width,
+                                          std::uint32_t value)
+{
+  if (width != 4 || (offset & 3u) != 0)
+    throw std::invalid_argument("Hollywood interrupt registers require aligned 32-bit accesses.");
+
+  switch (offset)
+  {
+  case 0:
+    causes_ &= ~value;
+    return;
+  case 4:
+    mask_ = value;
+    return;
+  default:
+    throw std::out_of_range("Unknown Hollywood interrupt register.");
+  }
+}
+
+void HollywoodInterruptController::Raise(std::uint32_t causes)
+{
+  causes_ |= causes;
+}
+
+bool HollywoodInterruptController::InterruptPending() const
+{
+  return (causes_ & mask_) != 0;
+}
+
+std::uint32_t MemoryInterface::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (width != 2 || (offset & 1u) != 0 || offset > kMiRegisterSize - width)
+    throw std::invalid_argument("MI registers require aligned 16-bit accesses.");
+
+  return registers_[offset / sizeof(std::uint16_t)];
+}
+
+void MemoryInterface::Write(std::uint32_t offset, std::uint32_t width,
+                            std::uint32_t value)
+{
+  if (width != 2 || (offset & 1u) != 0 || offset > kMiRegisterSize - width)
+    throw std::invalid_argument("MI registers require aligned 16-bit accesses.");
+
+  auto& reg = registers_[offset / sizeof(std::uint16_t)];
+  if (offset == kMiInterruptStatusOffset)
+    reg &= static_cast<std::uint16_t>(~value);
+  else
+    reg = static_cast<std::uint16_t>(value);
+}
+
+void MemoryInterface::Raise(std::uint16_t causes)
+{
+  registers_[kMiInterruptStatusOffset / sizeof(std::uint16_t)] |= causes;
+}
+
+bool MemoryInterface::InterruptPending() const
+{
+  return (registers_[kMiInterruptStatusOffset / sizeof(std::uint16_t)] &
+          registers_[kMiInterruptMaskOffset / sizeof(std::uint16_t)]) != 0;
+}
+
+std::uint32_t DspControl::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (offset != 0 || width != 2)
+    throw std::invalid_argument("DSP control supports a 16-bit register access.");
+
+  return control_;
+}
+
+void DspControl::Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value)
+{
+  if (offset != 0 || width != 2)
+    throw std::invalid_argument("DSP control supports a 16-bit register access.");
+
+  const auto written = static_cast<std::uint16_t>(value);
+  control_ &= static_cast<std::uint16_t>(~(written & kDspInterruptFlags));
+  control_ = static_cast<std::uint16_t>(
+      (control_ & kDspInterruptFlags) | (written & ~kDspInterruptFlags));
+  control_ &= static_cast<std::uint16_t>(~0x0001u);
+}
+
+void DspControl::Raise(std::uint16_t causes)
+{
+  control_ |= causes & kDspInterruptFlags;
+}
+
+bool DspControl::InterruptPending() const
+{
+  return ((control_ & 0x0008u) != 0 && (control_ & 0x0010u) != 0) ||
+         ((control_ & 0x0020u) != 0 && (control_ & 0x0040u) != 0) ||
+         ((control_ & 0x0080u) != 0 && (control_ & 0x0100u) != 0);
+}
+
+std::uint32_t AudioInterface::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset > kAiRegisterSize - width)
+    throw std::invalid_argument("AI registers require aligned 32-bit accesses.");
+
+  return registers_[offset / sizeof(std::uint32_t)];
+}
+
+void AudioInterface::Write(std::uint32_t offset, std::uint32_t width, std::uint32_t value)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset > kAiRegisterSize - width)
+    throw std::invalid_argument("AI registers require aligned 32-bit accesses.");
+
+  auto& reg = registers_[offset / sizeof(std::uint32_t)];
+  if (offset == kAiControlOffset)
+  {
+    reg = (reg & kAiInterrupt) & ~(value & kAiInterrupt);
+    reg |= value & ~(kAiInterrupt | kAiControlReset);
+    return;
+  }
+
+  reg = value;
+}
+
+void AudioInterface::RaiseInterrupt()
+{
+  registers_[kAiControlOffset / sizeof(std::uint32_t)] |= kAiInterrupt;
+}
+
+bool AudioInterface::InterruptPending() const
+{
+  const auto control = registers_[kAiControlOffset / sizeof(std::uint32_t)];
+  return (control & (kAiInterrupt | kAiInterruptMask)) ==
+         (kAiInterrupt | kAiInterruptMask);
+}
+
+std::uint32_t ExpansionInterface::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset > kExiRegisterSize - width)
+    throw std::invalid_argument("EXI registers require aligned 32-bit accesses.");
+
+  return registers_[offset / sizeof(std::uint32_t)];
+}
+
+void ExpansionInterface::Write(std::uint32_t offset, std::uint32_t width,
+                               std::uint32_t value)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset > kExiRegisterSize - width)
+    throw std::invalid_argument("EXI registers require aligned 32-bit accesses.");
+
+  auto& reg = registers_[offset / sizeof(std::uint32_t)];
+  if (offset % kExiChannelStride == 0)
+  {
+    reg = (reg & kExiStatusBits) & ~(value & kExiStatusBits);
+    reg |= value & ~(kExiStatusBits);
+    return;
+  }
+
+  if (offset % kExiChannelStride == kExiControlOffset)
+  {
+    reg = value & ~kExiTransferStart;
+    if ((value & kExiTransferStart) != 0)
+    {
+      const auto channel = offset / kExiChannelStride;
+      registers_[channel * kExiChannelStride / sizeof(std::uint32_t)] |= 1u << 3;
+    }
+
+    return;
+  }
+
+  reg = value;
+}
+
+void ExpansionInterface::Raise(std::uint32_t channel, std::uint32_t causes)
+{
+  if (channel >= 3)
+    throw std::out_of_range("EXI channel index is out of range.");
+
+  registers_[channel * kExiChannelStride / sizeof(std::uint32_t)] |=
+      causes & kExiStatusBits;
+}
+
+bool ExpansionInterface::InterruptPending() const
+{
+  for (std::uint32_t channel = 0; channel < 3; ++channel)
+  {
+    const auto control =
+        registers_[channel * kExiChannelStride / sizeof(std::uint32_t)];
+    if (((control & (1u << 1)) != 0 && (control & (1u << 0)) != 0) ||
+        ((control & (1u << 3)) != 0 && (control & (1u << 2)) != 0) ||
+        ((control & (1u << 11)) != 0 && (control & (1u << 10)) != 0))
+      return true;
+  }
+
+  return false;
+}
+
+std::uint32_t DiscInterfaceConfig::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (offset != 0 || width != 4)
+    throw std::invalid_argument("DI configuration requires a 32-bit access.");
+
+  return value_;
+}
+
+void DiscInterfaceConfig::Write(std::uint32_t offset, std::uint32_t width,
+                                std::uint32_t value)
+{
+  if (offset != 0 || width != 4)
+    throw std::invalid_argument("DI configuration requires a 32-bit access.");
+
+  value_ = value;
+}
+
+std::uint32_t SerialInterface::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset > kSiRegisterSize - width)
+    throw std::invalid_argument("SI registers require aligned 32-bit accesses.");
+
+  return registers_[offset / sizeof(std::uint32_t)];
+}
+
+void SerialInterface::Write(std::uint32_t offset, std::uint32_t width,
+                            std::uint32_t value)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset > kSiRegisterSize - width)
+    throw std::invalid_argument("SI registers require aligned 32-bit accesses.");
+
+  auto& reg = registers_[offset / sizeof(std::uint32_t)];
+  if (offset == kSiCommunicationControlOffset)
+  {
+    reg = (reg & kSiCommunicationStatusFlags) &
+          ~(value & kSiCommunicationStatusFlags);
+    reg |= value & ~(kSiCommunicationStatusFlags | kSiTransferStart);
+    if ((value & kSiTransferStart) != 0)
+      reg |= kSiTransferComplete;
+    return;
+  }
+
+  if (offset == kSiStatusOffset)
+  {
+    reg &= ~value;
+    return;
+  }
+
+  reg = value;
+}
+
+bool SerialInterface::InterruptPending() const
+{
+  const auto communicationControl =
+      registers_[kSiCommunicationControlOffset / sizeof(std::uint32_t)];
+  return ((communicationControl & kSiTransferComplete) != 0 &&
+          (communicationControl & kSiTransferCompleteMask) != 0) ||
+         ((communicationControl & kSiReadStatusInterrupt) != 0 &&
+          (communicationControl & kSiReadStatusInterruptMask) != 0);
+}
+
+std::uint32_t SerialCommunicationRam::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if ((width != 1 && width != 2 && width != 4) ||
+      offset > kSiCommunicationRamSize - width ||
+      (width > 1 && offset % width != 0))
+    throw std::invalid_argument("SI communication RAM requires aligned 8-, 16- or 32-bit accesses.");
+
+  std::uint32_t value = 0;
+  for (std::uint32_t index = 0; index < width; ++index)
+    value = (value << 8) | bytes_[offset + index];
+
+  return value;
+}
+
+void SerialCommunicationRam::Write(std::uint32_t offset, std::uint32_t width,
+                                   std::uint32_t value)
+{
+  if ((width != 1 && width != 2 && width != 4) ||
+      offset > kSiCommunicationRamSize - width ||
+      (width > 1 && offset % width != 0))
+    throw std::invalid_argument("SI communication RAM requires aligned 8-, 16- or 32-bit accesses.");
+
+  for (std::uint32_t index = 0; index < width; ++index)
+  {
+    const auto shift = 8 * (width - index - 1);
+    bytes_[offset + index] = static_cast<std::uint8_t>(value >> shift);
+  }
+}
+
+std::uint32_t HollywoodClockControl::Read(std::uint32_t offset, std::uint32_t width)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset >= kHollywoodClockSize)
+    throw std::invalid_argument("Hollywood clock registers require aligned 32-bit accesses.");
+
+  switch (offset)
+  {
+  case 0:
+    return control_;
+  case kHollywoodClockDividerOffset:
+    return divider_;
+  case kHollywoodClockResetOffset:
+    return reset_;
+  default:
+    throw std::out_of_range("Unknown Hollywood clock register.");
+  }
+}
+
+void HollywoodClockControl::Write(std::uint32_t offset, std::uint32_t width,
+                                  std::uint32_t value)
+{
+  if (width != 4 || (offset & 3u) != 0 || offset >= kHollywoodClockSize)
+    throw std::invalid_argument("Hollywood clock registers require aligned 32-bit accesses.");
+
+  switch (offset)
+  {
+  case 0:
+    control_ = value;
+    return;
+  case kHollywoodClockDividerOffset:
+    divider_ = value;
+    return;
+  case kHollywoodClockResetOffset:
+    reset_ = value;
+    return;
+  default:
+    throw std::out_of_range("Unknown Hollywood clock register.");
+  }
 }
 
 AddressSpace::AddressSpace() : mem1_(kMem1Size), mem2_(kMem2Size)
@@ -415,5 +788,14 @@ WiiRuntime::WiiRuntime() : video_(memory_)
 {
   memory_.MapDevice(kPiRegisterBase, 8, processor_);
   memory_.MapDevice(kViRegisterBase, kViRegisterSize, video_);
+  memory_.MapDevice(kMiRegisterBase, kMiRegisterSize, memoryInterface_);
+  memory_.MapDevice(kDspControlBase, 2, dsp_);
+  memory_.MapDevice(kAiRegisterBase, kAiRegisterSize, audio_);
+  memory_.MapDevice(kExiRegisterBase, kExiRegisterSize, expansion_);
+  memory_.MapDevice(kDiConfigBase, sizeof(std::uint32_t), discConfig_);
+  memory_.MapDevice(kSiRegisterBase, kSiRegisterSize, serial_);
+  memory_.MapDevice(kSiCommunicationRamBase, kSiCommunicationRamSize, serialRam_);
+  memory_.MapDevice(kHollywoodClockBase, kHollywoodClockSize, hollywoodClock_);
+  memory_.MapDevice(kHollywoodInterruptBase, 8, hollywoodInterrupts_);
 }
 }

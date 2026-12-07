@@ -332,16 +332,21 @@ public sealed class PowerPcCppRecompiler
         var completedInstructions = 0;
         foreach (var section in textSections)
         {
+            output.AppendLine(
+                $"// WSR_SECTION_BEGIN {section.Name} {section.LoadAddress:X8} {section.Contents.Length / sizeof(uint)}");
             CompileTextSection(
                 output,
                 section,
                 reportProgress,
                 completedInstructions,
                 totalInstructions);
+            output.AppendLine($"// WSR_SECTION_END {section.Name}");
             completedInstructions += section.Contents.Length / sizeof(uint);
         }
 
+        output.AppendLine("// WSR_IMAGE_BEGIN");
         CompileImageLoader(output, executable);
+        output.AppendLine("// WSR_IMAGE_END");
         CompileDispatcher(output, textSections);
         output.AppendLine("} // namespace wsr_recomp");
         return output.ToString();

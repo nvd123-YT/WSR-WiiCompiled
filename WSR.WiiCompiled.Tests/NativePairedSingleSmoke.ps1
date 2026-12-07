@@ -215,7 +215,8 @@ int main()
   catch (const std::runtime_error& exception)
   {
     unsupportedInstructionTrapped =
-        std::string(exception.what()).find("0x4D657472") != std::string::npos;
+        std::string(exception.what()).find("0x4D657472") != std::string::npos &&
+        std::string(exception.what()).find("PowerPC PC 0x8000318C") != std::string::npos;
   }
   CHECK(unsupportedInstructionTrapped);
   const auto frame = state.runtime.Video().CaptureFrame();

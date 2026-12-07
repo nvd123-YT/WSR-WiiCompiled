@@ -1,8 +1,11 @@
 #include "wsr_wii_runtime.hpp"
 
 #include <algorithm>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 
 namespace wsr::runtime
 {
@@ -35,6 +38,14 @@ std::uint32_t ReadBigEndian32(const std::uint8_t* data)
 std::uint8_t ClampColor(int value)
 {
   return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
+}
+
+std::string FormatAddress(std::uint32_t address)
+{
+  std::ostringstream formatted;
+  formatted << "0x" << std::hex << std::uppercase << std::setw(8)
+            << std::setfill('0') << address;
+  return formatted.str();
 }
 }
 
@@ -96,7 +107,7 @@ std::uint8_t AddressSpace::Read8(std::uint32_t address)
   if (auto* device = ResolveDevice(address, 1))
     return static_cast<std::uint8_t>(device->device->Read(address - device->base, 1));
 
-  throw std::out_of_range("Unmapped Wii address.");
+  throw std::out_of_range("Unmapped Wii read at " + FormatAddress(address) + " (8-bit).");
 }
 
 std::uint16_t AddressSpace::Read16(std::uint32_t address)
@@ -110,7 +121,7 @@ std::uint16_t AddressSpace::Read16(std::uint32_t address)
   if (auto* device = ResolveDevice(address, 2))
     return static_cast<std::uint16_t>(device->device->Read(address - device->base, 2));
 
-  throw std::out_of_range("Unmapped Wii address.");
+  throw std::out_of_range("Unmapped Wii read at " + FormatAddress(address) + " (16-bit).");
 }
 
 std::uint32_t AddressSpace::Read32(std::uint32_t address)
@@ -124,7 +135,7 @@ std::uint32_t AddressSpace::Read32(std::uint32_t address)
   if (auto* device = ResolveDevice(address, 4))
     return device->device->Read(address - device->base, 4);
 
-  throw std::out_of_range("Unmapped Wii address.");
+  throw std::out_of_range("Unmapped Wii read at " + FormatAddress(address) + " (32-bit).");
 }
 
 std::uint64_t AddressSpace::Read64(std::uint32_t address)
@@ -149,7 +160,7 @@ void AddressSpace::Write8(std::uint32_t address, std::uint8_t value)
     return;
   }
 
-  throw std::out_of_range("Unmapped Wii address.");
+  throw std::out_of_range("Unmapped Wii write at " + FormatAddress(address) + " (8-bit).");
 }
 
 void AddressSpace::Write16(std::uint32_t address, std::uint16_t value)
@@ -170,7 +181,7 @@ void AddressSpace::Write16(std::uint32_t address, std::uint16_t value)
     return;
   }
 
-  throw std::out_of_range("Unmapped Wii address.");
+  throw std::out_of_range("Unmapped Wii write at " + FormatAddress(address) + " (16-bit).");
 }
 
 void AddressSpace::Write32(std::uint32_t address, std::uint32_t value)
@@ -193,7 +204,7 @@ void AddressSpace::Write32(std::uint32_t address, std::uint32_t value)
     return;
   }
 
-  throw std::out_of_range("Unmapped Wii address.");
+  throw std::out_of_range("Unmapped Wii write at " + FormatAddress(address) + " (32-bit).");
 }
 
 void AddressSpace::Write64(std::uint32_t address, std::uint64_t value)

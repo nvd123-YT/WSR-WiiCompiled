@@ -15,7 +15,9 @@ public sealed class PowerPcCppRecompiler
         output.AppendLine("#include <cmath>");
         output.AppendLine("#include <cstdint>");
         output.AppendLine("#include <cstring>");
+        output.AppendLine("#include <iomanip>");
         output.AppendLine("#include <limits>");
+        output.AppendLine("#include <sstream>");
         output.AppendLine("#include <stdexcept>");
         output.AppendLine("#include <string>");
         output.AppendLine("#include <vector>");
@@ -464,7 +466,13 @@ public sealed class PowerPcCppRecompiler
         output.AppendLine("std::uint64_t run(State& state, std::uint64_t budget) {");
         output.AppendLine("    std::uint64_t executed = 0;");
         output.AppendLine("    while (executed < budget && !state.halted) {");
-        output.AppendLine("        execute_one(state);");
+        output.AppendLine("        try { execute_one(state); }");
+        output.AppendLine("        catch (const std::exception& exception) {");
+        output.AppendLine("            std::ostringstream context;");
+        output.AppendLine("            context << exception.what() << \" (PowerPC PC 0x\" << std::hex << std::uppercase");
+        output.AppendLine("                    << std::setw(8) << std::setfill('0') << state.pc << \")\";");
+        output.AppendLine("            throw std::runtime_error(context.str());");
+        output.AppendLine("        }");
         output.AppendLine("        ++state.timebase;");
         output.AppendLine("        --state.decrementer;");
         output.AppendLine("        ++executed;");

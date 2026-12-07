@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 int main()
@@ -65,4 +66,16 @@ int main()
     threw = true;
   }
   assert(threw);
+
+  bool unmappedAddressReported = false;
+  try
+  {
+    memory.Read32(0xCC006000);
+  }
+  catch (const std::out_of_range& exception)
+  {
+    unmappedAddressReported =
+        std::string(exception.what()).find("0xCC006000") != std::string::npos;
+  }
+  assert(unmappedAddressReported);
 }
